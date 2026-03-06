@@ -1,0 +1,17 @@
+[
+  {"Container_ID":"DEMO-001","Risk_Score":87.4,"Risk_Level":"Critical","Model_Probability":0.93,"Explanation_Summary":"Risk factors: high weight discrepancy of 142.0 kg (ratio=0.28); excessive dwell time (96 hours); declared during night-time hours.","status":"success"},
+  {"Container_ID":"DEMO-002","Risk_Score":12.1,"Risk_Level":"Low Risk","Model_Probability":0.08,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-003","Risk_Score":74.6,"Risk_Level":"Critical","Model_Probability":0.81,"Explanation_Summary":"Risk factors: abnormal value-per-kg (4821.3); unusual or rarely observed trade route.","status":"success"},
+  {"Container_ID":"DEMO-004","Risk_Score":23.5,"Risk_Level":"Low Risk","Model_Probability":0.19,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-005","Risk_Score":91.2,"Risk_Level":"Critical","Model_Probability":0.97,"Explanation_Summary":"Risk factors: high weight discrepancy of 390.0 kg (ratio=0.78); rare importer with few historical records; declared during night-time hours.","status":"success"},
+  {"Container_ID":"DEMO-006","Risk_Score":55.7,"Risk_Level":"Low Risk","Model_Probability":0.52,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-007","Risk_Score":78.9,"Risk_Level":"Critical","Model_Probability":0.84,"Explanation_Summary":"Risk factors: excessive dwell time (144 hours); rare exporter with few historical records.","status":"success"},
+  {"Container_ID":"DEMO-008","Risk_Score":9.3,"Risk_Level":"Low Risk","Model_Probability":0.06,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-009","Risk_Score":66.2,"Risk_Level":"Low Risk","Model_Probability":0.61,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-010","Risk_Score":83.1,"Risk_Level":"Critical","Model_Probability":0.89,"Explanation_Summary":"Risk factors: shipment pattern flagged as anomalous by unsupervised detector; unusual or rarely observed trade route.","status":"success"},
+  {"Container_ID":"DEMO-011","Risk_Score":34.8,"Risk_Level":"Low Risk","Model_Probability":0.31,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-012","Risk_Score":94.7,"Risk_Level":"Critical","Model_Probability":0.98,"Explanation_Summary":"Risk factors: high weight discrepancy of 520.0 kg (ratio=1.04); abnormal value-per-kg (9340.0); declared during night-time hours.","status":"success"},
+  {"Container_ID":"DEMO-013","Risk_Score":41.3,"Risk_Level":"Low Risk","Model_Probability":0.38,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"},
+  {"Container_ID":"DEMO-014","Risk_Score":72.8,"Risk_Level":"Critical","Model_Probability":0.78,"Explanation_Summary":"Risk factors: excessive dwell time (120 hours); rare importer with few historical records.","status":"success"},
+  {"Container_ID":"DEMO-015","Risk_Score":18.4,"Risk_Level":"Low Risk","Model_Probability":0.14,"Explanation_Summary":"No significant risk factors detected. Shipment appears compliant.","status":"success"}
+]

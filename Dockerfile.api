@@ -1,0 +1,10 @@
+FROM python:3.11-slim
+WORKDIR /app
+
+RUN pip install flask flask-cors joblib xgboost lightgbm scikit-learn pandas numpy imbalanced-learn --no-cache-dir
+
+COPY api.py .
+COPY risk_engine_pipeline.joblib .
+
+EXPOSE 5000
+CMD ["python", "api.py"]

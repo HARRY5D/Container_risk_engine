@@ -1,0 +1,30 @@
+version: '3.9'
+
+services:
+  risk-api:
+    build:
+      context: ..
+      dockerfile: Dockerfile.api
+    ports:
+      - "5000:5000"
+    environment:
+      - MODEL_PATH=/app/risk_engine_pipeline.joblib
+    volumes:
+      - ../risk_engine_pipeline.joblib:/app/risk_engine_pipeline.joblib:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - RISK_API_URL=http://risk-api:5000
+    depends_on:
+      risk-api:
+        condition: service_healthy
