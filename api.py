@@ -18,7 +18,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-MAX_BATCH_SIZE = 500  # prevent OOM on free-tier HF Spaces
+MAX_BATCH_SIZE = 2000  # practical limit — full test set can be split into 2 chunks of ~4k
 
 # ── Load saved pipeline ───────────────────────────────────────────────────────
 MODEL_PATH = os.path.join(os.path.dirname(__file__), 'risk_engine_pipeline.joblib')
