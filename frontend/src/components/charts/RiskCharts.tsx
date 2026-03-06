@@ -56,24 +56,33 @@ export function RiskPieChart({ data }: { data: PredictionResult[] }) {
   const COLORS = ['#dc2626', '#16a34a'];
 
   return (
-    <ResponsiveContainer width="100%" height={220}>
+    <ResponsiveContainer width="100%" height={240}>
+      {/* bumped height slightly to make space for legend */}
       <PieChart>
         <Pie
           data={counts}
           cx="50%"
-          cy="50%"
-          innerRadius={60}
-          outerRadius={90}
-          paddingAngle={3}
+          cy="45%"                // shift slightly upward so labels don't collide with legend
+          innerRadius={55}
+          outerRadius={85}
+          paddingAngle={4}         // give a little more breathing room between slices
           dataKey="value"
           label={({ name, percent }) => `${name} ${(percent * 100).toFixed(1)}%`}
           labelLine={false}
+          labelStyle={{ fontSize: 10 }}
         >
           {counts.map((_, i) => (
             <Cell key={i} fill={COLORS[i]} />
           ))}
         </Pie>
-        <Legend />
+        {/* position legend at bottom center, give some extra height so it doesn't float over the chart */}
+        <Legend
+          layout="horizontal"
+          verticalAlign="bottom"
+          align="center"
+          height={36}
+          wrapperStyle={{ fontSize: 11 }}
+        />
         <Tooltip formatter={(v: number) => [v, 'Containers']} />
       </PieChart>
     </ResponsiveContainer>
