@@ -1,0 +1,31 @@
+# Hugging Face Spaces — SmartContainer Risk Engine API
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application files
+COPY api.py .
+COPY risk_engine_pipeline.joblib .
+
+# Non-root user for security
+RUN useradd -m appuser && chown -R appuser /app
+USER appuser
+
+# HF Spaces requires port 7860
+ENV PORT=7860
+EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:7860/api/health')"
+
+# Use gunicorn for production
+CMD gunicorn --bind 0.0.0.0:$PORT --workers 1 --timeout 120 api:app

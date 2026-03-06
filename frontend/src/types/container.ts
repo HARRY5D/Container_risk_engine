@@ -24,6 +24,10 @@ export interface PredictionResult {
   Risk_Level: 'Critical' | 'Low Risk';
   Model_Probability: number;
   Explanation_Summary: string;
+  Dwell_Time_Hours: number;
+  Weight_Discrepancy_Ratio: number;
+  Anomaly_Score: number;
+  Risk_Flag_Count: number;
   status: 'success' | 'error';
   message?: string;
 }

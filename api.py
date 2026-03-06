@@ -5,11 +5,20 @@ Listens on: http://localhost:5000
 """
 
 import os
+import logging
 import numpy as np
 import pandas as pd
 import joblib
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+MAX_BATCH_SIZE = 500  # prevent OOM on free-tier HF Spaces
 
 # ── Load saved pipeline ───────────────────────────────────────────────────────
 MODEL_PATH = os.path.join(os.path.dirname(__file__), 'risk_engine_pipeline.joblib')
@@ -35,7 +44,13 @@ CRITICAL_THRESHOLD  = bundle['critical_threshold']
 OPT_PROB_THRESHOLD  = bundle['opt_prob_threshold']
 
 app = Flask(__name__)
-CORS(app)   # allow calls from any frontend origin
+CORS(app, origins=[
+    'http://localhost:3000',
+    'https://*.vercel.app',
+    'https://*.hf.space',
+    'https://huggingface.co',
+])
+app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024  # 5 MB max request body
 
 # ── Preprocessing helpers (mirrors notebook pipeline) ─────────────────────────
 
@@ -47,7 +62,7 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     }
     df.rename(columns=rename_map, inplace=True)
     df['Declaration_Date'] = pd.to_datetime(df['Declaration_Date'], errors='coerce')
-    df['Declaration_Time'] = pd.to_datetime(df['Declaration_Time'], format='%H:%M:%S', errors='coerce')
+    df['Declaration_Time'] = pd.to_datetime(df['Declaration_Time'], errors='coerce')
     df['Day_of_Week'] = df['Declaration_Date'].dt.dayofweek
     df['Month']       = df['Declaration_Date'].dt.month
     df['Hour']        = df['Declaration_Time'].dt.hour.fillna(0).astype(int)
@@ -183,12 +198,59 @@ def run_pipeline(records: list) -> list:
             'Risk_Level':           row['Risk_Level'],
             'Model_Probability':    round(float(row['Model_Prob']), 4),
             'Explanation_Summary':  row['Explanation_Summary'],
+            'Dwell_Time_Hours':     round(float(row['Dwell_Time_Hours']), 1),
+            'Weight_Discrepancy_Ratio': round(float(row['Weight_Discrepancy_Ratio']), 4),
+            'Anomaly_Score':        round(float(row['Anomaly_Score']), 4),
+            'Risk_Flag_Count':      int(row['Risk_Flag_Count']),
             'status':               'success',
         })
     return results
 
 
+REQUIRED_FIELDS = [
+    'Container_ID', 'Declaration_Date', 'Declaration_Time', 'HS_Code',
+    'Declared_Value', 'Declared_Weight', 'Measured_Weight', 'Dwell_Time_Hours',
+    'Trade_Regime', 'Origin_Country', 'Destination_Country',
+    'Destination_Port', 'Shipping_Line', 'Importer_ID', 'Exporter_ID',
+]
+
+ALT_FIELD_NAMES = {
+    'Declaration_Date (YYYY-MM-DD)': 'Declaration_Date',
+    'Trade_Regime (Import / Export / Transit)': 'Trade_Regime',
+}
+
+
+def validate_record(record: dict, idx: int = 0) -> str | None:
+    """Return error message if record is invalid, else None."""
+    normalized = {ALT_FIELD_NAMES.get(k, k): v for k, v in record.items()}
+    missing = [f for f in REQUIRED_FIELDS if f not in normalized]
+    if missing:
+        return f'Record {idx}: missing required fields: {missing}'
+    for num_field in ('Declared_Value', 'Declared_Weight', 'Measured_Weight', 'Dwell_Time_Hours'):
+        val = normalized.get(num_field)
+        try:
+            float(val)
+        except (TypeError, ValueError):
+            return f'Record {idx}: {num_field} must be numeric, got {repr(val)}'
+    return None
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
+
+@app.route('/', methods=['GET'])
+def root():
+    return jsonify({'service': 'SmartContainer Risk Engine API', 'docs': '/api/health'})
+
+
+@app.errorhandler(413)
+def request_too_large(e):
+    return jsonify({'status': 'error', 'message': 'Request body too large (max 5 MB)'}), 413
+
+
+@app.errorhandler(405)
+def method_not_allowed(e):
+    return jsonify({'status': 'error', 'message': 'Method not allowed'}), 405
+
 
 @app.route('/api/health', methods=['GET'])
 def health():
@@ -204,14 +266,19 @@ def health():
 @app.route('/api/predict', methods=['POST'])
 def predict_single():
     """Single-container prediction."""
-    data = request.get_json(force=True)
-    if not data:
-        return jsonify({'status': 'error', 'message': 'Empty request body'}), 400
+    data = request.get_json(force=True, silent=True)
+    if not data or not isinstance(data, dict):
+        return jsonify({'status': 'error', 'message': 'Invalid or empty JSON body'}), 400
+    err = validate_record(data)
+    if err:
+        return jsonify({'status': 'error', 'message': err}), 422
     try:
         result = run_pipeline([data])
+        logger.info('predict container=%s score=%.1f', data.get('Container_ID', '?'), result[0]['Risk_Score'])
         return jsonify(result[0])
     except Exception as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 500
+        logger.exception('predict error: %s', exc)
+        return jsonify({'status': 'error', 'message': 'Internal prediction error'}), 500
 
 
 @app.route('/api/predict/batch', methods=['POST'])
@@ -220,18 +287,28 @@ def predict_batch():
     Batch prediction.
     Body: JSON array of container objects  OR  { "containers": [...] }
     """
-    data = request.get_json(force=True)
+    data = request.get_json(force=True, silent=True)
     if not data:
-        return jsonify({'status': 'error', 'message': 'Empty request body'}), 400
+        return jsonify({'status': 'error', 'message': 'Invalid or empty JSON body'}), 400
     records = data if isinstance(data, list) else data.get('containers', [])
     if not records:
         return jsonify({'status': 'error', 'message': 'No container records found'}), 400
+    if len(records) > MAX_BATCH_SIZE:
+        return jsonify({'status': 'error', 'message': f'Batch too large: max {MAX_BATCH_SIZE} records'}), 422
+    for i, rec in enumerate(records):
+        err = validate_record(rec, i)
+        if err:
+            return jsonify({'status': 'error', 'message': err}), 422
     try:
         results = run_pipeline(records)
+        logger.info('batch_predict count=%d critical=%d', len(results),
+                    sum(1 for r in results if r['Risk_Level'] == 'Critical'))
         return jsonify({'status': 'success', 'count': len(results), 'predictions': results})
     except Exception as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 500
+        logger.exception('batch predict error: %s', exc)
+        return jsonify({'status': 'error', 'message': 'Internal prediction error'}), 500
 
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(host='0.0.0.0', port=port, debug=False)
