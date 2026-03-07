@@ -7,7 +7,7 @@ import type { ContainerInput } from '@/types/container';
 import Papa from 'papaparse';
 
 interface Props {
-  onParsed: (rows: ContainerInput[]) => void;
+  onParsed: (rows: ContainerInput[], fileName: string) => void;
   fileName?: string;
   onClear?: () => void;
 }
@@ -22,7 +22,7 @@ export default function BatchUpload({ onParsed, fileName, onClear }: Props) {
         skipEmptyLines: true,
         dynamicTyping: true,
         complete(res) {
-          onParsed(res.data as ContainerInput[]);
+          onParsed(res.data as ContainerInput[], file.name);
         },
       });
     },
@@ -37,10 +37,10 @@ export default function BatchUpload({ onParsed, fileName, onClear }: Props) {
 
   if (fileName) {
     return (
-      <div className="flex items-center gap-3 border border-safe/40 bg-safe-light/50 rounded-lg px-4 py-3">
-        <FileText size={20} className="text-safe" />
-        <span className="text-sm font-medium text-safe flex-1">{fileName}</span>
-        <button onClick={onClear} className="text-slate-400 hover:text-critical transition-colors">
+      <div className="flex items-center gap-3 border border-emerald-400/50 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg px-4 py-3">
+        <FileText size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <span className="text-sm font-medium text-emerald-800 dark:text-emerald-200 flex-1 truncate">{fileName}</span>
+        <button onClick={onClear} className="text-slate-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-red-400 transition-colors shrink-0">
           <X size={16} />
         </button>
       </div>

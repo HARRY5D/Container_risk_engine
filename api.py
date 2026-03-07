@@ -9,6 +9,7 @@ import logging
 import numpy as np
 import pandas as pd
 import joblib
+import requests as http_requests
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 
@@ -20,28 +21,46 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 2000  # practical limit — full test set can be split into 2 chunks of ~4k
 
-# ── Load saved pipeline ───────────────────────────────────────────────────────
+# ── HuggingFace Space fallback ────────────────────────────────────────────────
+HF_SPACE_URL = 'https://hp25-container-risk-engine.hf.space'
+HF_TIMEOUT   = 30  # seconds
+
+# ── Load saved pipeline (graceful — server starts even if model file missing) ─
 MODEL_PATH = os.path.join(os.path.dirname(__file__), 'risk_engine_pipeline.joblib')
 
-bundle          = joblib.load(MODEL_PATH)
-lgb_model       = bundle['lgb_model']
-xgb_model       = bundle['xgb_model']
-LGB_WEIGHT      = bundle['lgb_weight']
-XGB_WEIGHT      = bundle['xgb_weight']
-scaler          = bundle['scaler']
-ord_enc         = bundle['ord_enc']
-freq_maps       = bundle['freq_maps']
-iso_forest      = bundle['iso_forest']
-FEATURE_COLS    = bundle['feature_cols']
-SCALE_COLS      = bundle['scale_cols']
-CONTINUOUS_FEATURES = bundle['continuous_features']
-FLAG_FEATURES   = bundle['flag_features']
-FREQ_FEATURES   = bundle['freq_features']
-ORD_COLS_RAW    = bundle['ord_cols_raw']
-ORD_COLS_ENC    = bundle['ord_cols_enc']
-ANOMALY_FEATURES = bundle['anomaly_features']
-CRITICAL_THRESHOLD  = bundle['critical_threshold']
-OPT_PROB_THRESHOLD  = bundle['opt_prob_threshold']
+MODEL_LOADED = False
+lgb_model = xgb_model = scaler = ord_enc = iso_forest = None
+freq_maps = {}
+FEATURE_COLS = SCALE_COLS = CONTINUOUS_FEATURES = []
+FLAG_FEATURES = FREQ_FEATURES = ORD_COLS_RAW = ORD_COLS_ENC = ANOMALY_FEATURES = []
+LGB_WEIGHT = XGB_WEIGHT = 0.5
+CRITICAL_THRESHOLD = 61.0
+OPT_PROB_THRESHOLD = 0.67
+
+try:
+    bundle          = joblib.load(MODEL_PATH)
+    lgb_model       = bundle['lgb_model']
+    xgb_model       = bundle['xgb_model']
+    LGB_WEIGHT      = bundle['lgb_weight']
+    XGB_WEIGHT      = bundle['xgb_weight']
+    scaler          = bundle['scaler']
+    ord_enc         = bundle['ord_enc']
+    freq_maps       = bundle['freq_maps']
+    iso_forest      = bundle['iso_forest']
+    FEATURE_COLS    = bundle['feature_cols']
+    SCALE_COLS      = bundle['scale_cols']
+    CONTINUOUS_FEATURES = bundle['continuous_features']
+    FLAG_FEATURES   = bundle['flag_features']
+    FREQ_FEATURES   = bundle['freq_features']
+    ORD_COLS_RAW    = bundle['ord_cols_raw']
+    ORD_COLS_ENC    = bundle['ord_cols_enc']
+    ANOMALY_FEATURES = bundle['anomaly_features']
+    CRITICAL_THRESHOLD  = bundle['critical_threshold']
+    OPT_PROB_THRESHOLD  = bundle['opt_prob_threshold']
+    MODEL_LOADED = True
+    logger.info('Local model loaded successfully from %s', MODEL_PATH)
+except Exception as _model_err:
+    logger.warning('Local model failed to load (%s) — will proxy to HF Space: %s', _model_err, HF_SPACE_URL)
 
 app = Flask(__name__)
 CORS(app, origins=[
@@ -78,11 +97,17 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
 
 def engineer_features_inference(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
-    df['Weight_Discrepancy']        = (df['Measured_Weight'] - df['Declared_Weight']).abs()
-    df['Weight_Discrepancy_Ratio']  = df['Weight_Discrepancy'] / (df['Declared_Weight'].abs() + 1e-6)
-    df['Weight_Ratio']              = df['Measured_Weight'] / (df['Declared_Weight'].abs() + 1e-6)
-    df['Signed_Weight_Discrepancy'] = df['Measured_Weight'] - df['Declared_Weight']
-    df['Value_Per_KG']     = df['Declared_Value'] / (df['Declared_Weight'].abs() + 1e-6)
+    # Ensure numeric dtypes — guards against ExtensionArray/Categorical type errors
+    for _num_col in ('Declared_Value', 'Declared_Weight', 'Measured_Weight', 'Dwell_Time_Hours'):
+        df[_num_col] = pd.to_numeric(df[_num_col], errors='coerce').fillna(0.0).astype('float64')
+    dw: 'pd.Series[float]' = df['Declared_Weight'].astype('float64')
+    mw: 'pd.Series[float]' = df['Measured_Weight'].astype('float64')
+    dv: 'pd.Series[float]' = df['Declared_Value'].astype('float64')
+    df['Weight_Discrepancy']        = (mw - dw).abs()
+    df['Weight_Discrepancy_Ratio']  = df['Weight_Discrepancy'] / (dw.abs() + 1e-6)
+    df['Weight_Ratio']              = mw / (dw.abs() + 1e-6)
+    df['Signed_Weight_Discrepancy'] = mw - dw
+    df['Value_Per_KG']     = dv / (dw.abs() + 1e-6)
     df['Log_Value']        = np.log1p(df['Declared_Value'])
     df['Log_Value_Per_KG'] = np.log1p(df['Value_Per_KG'])
     df['Log_Dwell']        = np.log1p(df['Dwell_Time_Hours'])
@@ -207,6 +232,34 @@ def run_pipeline(records: list) -> list:
     return results
 
 
+# ── HuggingFace Space proxy helper ───────────────────────────────────────────
+
+def _hf_predict(endpoint: str, payload) -> tuple:
+    """
+    Forward a predict request to the HF Space when local model is unavailable.
+    Returns (response_dict_or_list, http_status_code).
+    """
+    url = f'{HF_SPACE_URL}{endpoint}'
+    try:
+        resp = http_requests.post(url, json=payload, timeout=HF_TIMEOUT)
+        data = resp.json()
+        # tag all results so caller knows the source
+        if isinstance(data, dict):
+            data['model_source'] = 'hf_space_fallback'
+        elif isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict):
+                    item['model_source'] = 'hf_space_fallback'
+        logger.info('HF fallback %s → status %d', endpoint, resp.status_code)
+        return data, resp.status_code
+    except http_requests.exceptions.Timeout:
+        logger.error('HF Space timed out for %s', endpoint)
+        return {'status': 'error', 'message': 'Local model unavailable and HF Space timed out. Try again shortly.'}, 503
+    except Exception as exc:
+        logger.error('HF fallback failed for %s: %s', endpoint, exc)
+        return {'status': 'error', 'message': f'Local model unavailable and HF Space unreachable: {exc}'}, 503
+
+
 REQUIRED_FIELDS = [
     'Container_ID', 'Declaration_Date', 'Declaration_Time', 'HS_Code',
     'Declared_Value', 'Declared_Weight', 'Measured_Weight', 'Dwell_Time_Hours',
@@ -257,34 +310,42 @@ def health():
     return jsonify({
         'status':             'ok',
         'model':              'SmartContainer Risk Engine',
+        'model_source':       'local' if MODEL_LOADED else 'hf_space_fallback',
         'features':           len(FEATURE_COLS),
         'critical_threshold': CRITICAL_THRESHOLD,
         'prob_threshold':     round(OPT_PROB_THRESHOLD, 4),
+        'hf_space':           HF_SPACE_URL,
     })
 
 
 @app.route('/api/predict', methods=['POST'])
 def predict_single():
-    """Single-container prediction."""
+    """Single-container prediction. Falls back to HF Space if local model unavailable."""
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         return jsonify({'status': 'error', 'message': 'Invalid or empty JSON body'}), 400
     err = validate_record(data)
     if err:
         return jsonify({'status': 'error', 'message': err}), 422
+    if not MODEL_LOADED:
+        logger.warning('Local model not loaded — proxying /api/predict to HF Space')
+        result, status = _hf_predict('/api/predict', data)
+        return jsonify(result), status
     try:
         result = run_pipeline([data])
+        result[0]['model_source'] = 'local'
         logger.info('predict container=%s score=%.1f', data.get('Container_ID', '?'), result[0]['Risk_Score'])
         return jsonify(result[0])
     except Exception as exc:
-        logger.exception('predict error: %s', exc)
-        return jsonify({'status': 'error', 'message': 'Internal prediction error'}), 500
+        logger.exception('Local predict failed (%s) — falling back to HF Space', exc)
+        result, status = _hf_predict('/api/predict', data)
+        return jsonify(result), status
 
 
 @app.route('/api/predict/batch', methods=['POST'])
 def predict_batch():
     """
-    Batch prediction.
+    Batch prediction. Falls back to HF Space if local model unavailable.
     Body: JSON array of container objects  OR  { "containers": [...] }
     """
     data = request.get_json(force=True, silent=True)
@@ -299,14 +360,21 @@ def predict_batch():
         err = validate_record(rec, i)
         if err:
             return jsonify({'status': 'error', 'message': err}), 422
+    if not MODEL_LOADED:
+        logger.warning('Local model not loaded — proxying /api/predict/batch (%d records) to HF Space', len(records))
+        payload = records if isinstance(data, list) else data
+        result, status = _hf_predict('/api/predict/batch', payload)
+        return jsonify(result), status
     try:
         results = run_pipeline(records)
         logger.info('batch_predict count=%d critical=%d', len(results),
                     sum(1 for r in results if r['Risk_Level'] == 'Critical'))
-        return jsonify({'status': 'success', 'count': len(results), 'predictions': results})
+        return jsonify({'status': 'success', 'count': len(results), 'predictions': results, 'model_source': 'local'})
     except Exception as exc:
-        logger.exception('batch predict error: %s', exc)
-        return jsonify({'status': 'error', 'message': 'Internal prediction error'}), 500
+        logger.exception('Local batch predict failed (%s) — falling back to HF Space', exc)
+        payload = records if isinstance(data, list) else data
+        result, status = _hf_predict('/api/predict/batch', payload)
+        return jsonify(result), status
 
 
 if __name__ == '__main__':
